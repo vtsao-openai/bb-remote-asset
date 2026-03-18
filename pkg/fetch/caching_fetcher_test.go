@@ -141,6 +141,68 @@ func TestFetchDirectoryCaching(t *testing.T) {
 	})
 }
 
+func TestFetchBlobCacheReadFailure(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	instanceName, err := bb_digest.NewInstanceName("")
+	require.NoError(t, err)
+	digestFunction, err := instanceName.GetDigestFunction(remoteexecution.DigestFunction_SHA256, 0)
+	require.NoError(t, err)
+
+	uri := "www.example.com"
+	request := &remoteasset.FetchBlobRequest{
+		InstanceName: "",
+		Uris:         []string{uri},
+	}
+	_, refDigest, err := storage.ProtoSerialise(storage.NewAssetReference([]string{uri}, []*remoteasset.Qualifier{}), digestFunction)
+	require.NoError(t, err)
+
+	backend := mock.NewMockBlobAccess(ctrl)
+	assetStore := storage.NewBlobAccessAssetStore(backend, 16*1024*1024)
+	mockFetcher := mock.NewMockFetcher(ctrl)
+	cachingFetcher := fetch.NewCachingFetcher(mockFetcher, assetStore)
+
+	backend.EXPECT().Get(ctx, refDigest).Return(buffer.NewBufferFromError(status.Error(codes.Unavailable, "action cache shard down")))
+
+	_, err = cachingFetcher.FetchBlob(ctx, request)
+	require.Error(t, err)
+	errStatus := status.Convert(err)
+	require.Equal(t, codes.Unavailable, errStatus.Code())
+	require.Contains(t, errStatus.Message(), "this likely means the remote cache is down")
+	require.Contains(t, errStatus.Message(), "action cache shard down")
+}
+
+func TestFetchDirectoryCacheReadFailure(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	instanceName, err := bb_digest.NewInstanceName("")
+	require.NoError(t, err)
+	digestFunction, err := instanceName.GetDigestFunction(remoteexecution.DigestFunction_SHA256, 0)
+	require.NoError(t, err)
+
+	uri := "www.example.com"
+	request := &remoteasset.FetchDirectoryRequest{
+		InstanceName: "",
+		Uris:         []string{uri},
+	}
+	_, refDigest, err := storage.ProtoSerialise(storage.NewAssetReference([]string{uri}, []*remoteasset.Qualifier{}), digestFunction)
+	require.NoError(t, err)
+
+	backend := mock.NewMockBlobAccess(ctrl)
+	assetStore := storage.NewBlobAccessAssetStore(backend, 16*1024*1024)
+	mockFetcher := mock.NewMockFetcher(ctrl)
+	cachingFetcher := fetch.NewCachingFetcher(mockFetcher, assetStore)
+
+	backend.EXPECT().Get(ctx, refDigest).Return(buffer.NewBufferFromError(status.Error(codes.Unavailable, "action cache shard down")))
+
+	_, err = cachingFetcher.FetchDirectory(ctx, request)
+	require.Error(t, err)
+	errStatus := status.Convert(err)
+	require.Equal(t, codes.Unavailable, errStatus.Code())
+	require.Contains(t, errStatus.Message(), "this likely means the remote cache is down")
+	require.Contains(t, errStatus.Message(), "action cache shard down")
+}
+
 func TestCachingFetcherExpiry(t *testing.T) {
 	ctrl, ctx := gomock.WithContext(context.Background(), t)
 

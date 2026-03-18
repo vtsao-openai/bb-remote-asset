@@ -19,6 +19,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// isCacheReadFailure determines if the error is a read failure and not a cache
+// miss because on cache read failures we do not want to fetch the asset, since
+// a cache read failure means the remote cache is likely down, so there's no
+// point in trying to have the asset service fetch it. Fail and force Bazel to
+// fallback to local.
+func isCacheReadFailure(err error) bool {
+	switch c := status.Code(err); c {
+	case codes.DeadlineExceeded, codes.Unavailable, codes.Canceled, codes.Unknown, codes.Internal:
+		return true
+	}
+	return false
+}
+
 type cachingFetcher struct {
 	fetcher    Fetcher
 	assetStore storage.AssetStore
@@ -53,6 +66,10 @@ func (cf *cachingFetcher) FetchBlob(ctx context.Context, req *remoteasset.FetchB
 	for _, uri := range req.Uris {
 		assetData, err := getAndCheckAsset(ctx, cf.assetStore, uri, removeVolatileQualifiers(req.Qualifiers), digestFunction, oldestContentAccepted)
 		if err != nil {
+			if isCacheReadFailure(err) {
+				errAsStatus := status.Convert(err)
+				return nil, status.Errorf(errAsStatus.Code(), "failed to check if URI %q from %v is cached with read error, this likely means the remote cache is down (skipping checking the other URIs): %v", uri, req.Uris, errAsStatus.Message())
+			}
 			allCachingErrors = append(allCachingErrors, err)
 			continue
 		}
@@ -119,7 +136,7 @@ func getAndCheckAsset(
 	if assetData.ExpireAt != nil {
 		expireTime := assetData.ExpireAt.AsTime()
 		if expireTime.Before(time.Now()) && !expireTime.Equal(time.Unix(0, 0)) {
-			return nil, fmt.Errorf("Asset expired at %v", expireTime)
+			return nil, fmt.Errorf("Asset with digest %q expired at %v", assetData.Digest.Hash, expireTime)
 		}
 	}
 
@@ -127,7 +144,7 @@ func getAndCheckAsset(
 	if oldestContentAccepted != time.Unix(0, 0) {
 		updateTime := assetData.LastUpdated.AsTime()
 		if updateTime.Before(oldestContentAccepted) {
-			return nil, fmt.Errorf("Asset older than %v", oldestContentAccepted)
+			return nil, fmt.Errorf("Asset with digest %q older than %v", assetData.Digest.Hash, oldestContentAccepted)
 		}
 	}
 
@@ -166,6 +183,10 @@ func (cf *cachingFetcher) FetchDirectory(ctx context.Context, req *remoteasset.F
 	for _, uri := range req.Uris {
 		assetData, err := getAndCheckAsset(ctx, cf.assetStore, uri, removeVolatileQualifiers(req.Qualifiers), digestFunction, oldestContentAccepted)
 		if err != nil {
+			if isCacheReadFailure(err) {
+				errAsStatus := status.Convert(err)
+				return nil, status.Errorf(errAsStatus.Code(), "failed to check if URI %q from %v is cached with read error, this likely means the remote cache is down (skipping checking the other URIs): %v", uri, req.Uris, errAsStatus.Message())
+			}
 			allCachingErrors = append(allCachingErrors, err)
 			continue
 		}
